@@ -30,11 +30,22 @@ type LocalTunnel struct {
 	server    string // e.g. "https://localtunnel.me", no trailing slash
 	localPort int
 
-	info *tunnelInfo
+	// info is set once in Start and read by runConn and URL. It is guarded
+	// by infoM because URL() may be called from other goroutines while the
+	// tunnel is establishing, which the race detector would otherwise flag.
+	infoM sync.RWMutex
+	info  *tunnelInfo
 
 	// done is closed when the tunnel is closed.
 	done    chan struct{}
 	closeFn sync.Once
+}
+
+// getInfo returns a snapshot of the tunnel info under the read lock.
+func (t *LocalTunnel) getInfo() *tunnelInfo {
+	t.infoM.RLock()
+	defer t.infoM.RUnlock()
+	return t.info
 }
 
 // tunnelInfo mirrors the JSON returned by the localtunnel server. The
@@ -68,7 +79,9 @@ func (t *LocalTunnel) Start(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	t.infoM.Lock()
 	t.info = info
+	t.infoM.Unlock()
 
 	// Establish the configured number of connections (default 1).
 	var wg sync.WaitGroup
@@ -140,11 +153,12 @@ func (t *LocalTunnel) requestInfo(ctx context.Context) (*tunnelInfo, error) {
 // the tunnel is closed. The remote socket is piped byte-for-byte to the local
 // HTTP server and back.
 func (t *LocalTunnel) runConn() {
-	if t.info == nil {
+	info := t.getInfo() // snapshot once; Start has already set it
+	if info == nil {
 		return
 	}
 	localAddr := net.JoinHostPort("127.0.0.1", fmt.Sprintf("%d", t.localPort))
-	remoteAddr := net.JoinHostPort(t.info.IP, fmt.Sprintf("%d", t.info.Port))
+	remoteAddr := net.JoinHostPort(info.IP, fmt.Sprintf("%d", info.Port))
 
 	for {
 		if t.isClosed() {
@@ -203,10 +217,11 @@ func closeBoth(cs ...net.Conn) {
 
 // URL returns the public URL once known.
 func (t *LocalTunnel) URL() string {
-	if t.info == nil {
+	info := t.getInfo()
+	if info == nil {
 		return ""
 	}
-	return t.info.URL
+	return info.URL
 }
 
 // Close tears down the tunnel.

@@ -29,6 +29,9 @@ jobs:
       - name: Test
         run: go test ./...
 
+      - name: Test (race detector)
+        run: go test -race ./...
+
   lint:
     runs-on: ubuntu-latest
     needs: test
