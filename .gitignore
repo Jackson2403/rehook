@@ -1,0 +1,20 @@
+# Binaries
+/bin/
+/rehook.exe
+/rehook
+/dist/
+
+# SQLite database
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Local dev
+/data.db
+
+# Editor/OS cruft
+.DS_Store
+*.swp
+.idea/
+.vscode/
