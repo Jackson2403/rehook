@@ -100,20 +100,29 @@ func (c *Cloudflared) Start(ctx context.Context) (string, error) {
 	}
 }
 
-// scan reads cloudflared's output looking for a trycloudflare.com URL and
-// reports it once, draining the rest so the process never blocks on a full pipe.
+// scan reads cloudflared's output looking for a trycloudflare.com URL. It
+// reports the first URL found (non-blocking, since urlCh is buffered to 1) and
+// then keeps draining the rest of the output in the background so the process
+// never blocks on a full pipe. If the stream ends without a URL it sends the
+// empty-string sentinel so Start can report an error.
 func (c *Cloudflared) scan(r io.Reader, urlCh chan<- string) {
 	sc := bufio.NewScanner(r)
 	found := false
 	for sc.Scan() {
 		if m := tryCloudflareURL.FindString(sc.Text()); m != "" {
 			found = true
-			urlCh <- m
-			return
+			select {
+			case urlCh <- m:
+			default:
+				// Already reported; just keep draining.
+			}
 		}
 	}
 	if !found {
-		urlCh <- "" // sentinel: stream ended without a URL
+		select {
+		case urlCh <- "": // sentinel: stream ended without a URL
+		default:
+		}
 	}
 }
 

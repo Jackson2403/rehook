@@ -93,6 +93,13 @@ func formatTime(t time.Time) string {
 // webhookArrived carries a newly captured webhook into the update loop.
 type webhookArrivedMsg model.Webhook
 
+// replayDoneMsg carries the result of an asynchronous replay back into the
+// update loop, so the UI never blocks on the (up to 15s) outbound request.
+type replayDoneMsg struct {
+	webhookID int64
+	result    replay.Result
+}
+
 // streamCmd drains the incoming channel and emits webhookArrivedMsg values.
 func streamCmd(incoming <-chan model.Webhook) tea.Cmd {
 	return func() tea.Msg {
@@ -108,6 +115,16 @@ func streamCmd(incoming <-chan model.Webhook) tea.Cmd {
 				time.Sleep(50 * time.Millisecond)
 			}
 		}
+	}
+}
+
+// replayCmd runs the replay for wh in a goroutine and returns the result as a
+// replayDoneMsg. Replay can take up to the replayer's timeout, so it must not
+// run synchronously inside the Bubble Tea update loop (which would freeze the
+// UI).
+func (m *Model) replayCmd(wh model.Webhook) tea.Cmd {
+	return func() tea.Msg {
+		return replayDoneMsg{webhookID: wh.ID, result: m.replayer.Replay(context.Background(), wh)}
 	}
 }
 
@@ -151,13 +168,13 @@ type Options struct {
 }
 
 // New builds a TUI model. It preloads the most recent webhooks from the store.
+// store.List returns newest-first (ORDER BY id DESC), which matches the live
+// order (new arrivals are prepended), so no reversal is performed here.
 func New(opts Options) (*Model, error) {
 	hooks, err := opts.Store.List(1000, 0)
 	if err != nil {
 		return nil, fmt.Errorf("load webhooks for TUI: %w", err)
 	}
-	// List returns oldest->newest; we display newest first.
-	reverse(hooks)
 
 	return &Model{
 		url:        opts.PublicURL,
@@ -171,12 +188,6 @@ func New(opts Options) (*Model, error) {
 	}, nil
 }
 
-func reverse(h []model.Webhook) {
-	for i, j := 0, len(h)-1; i < j; i, j = i+1, j-1 {
-		h[i], h[j] = h[j], h[i]
-	}
-}
-
 // Init starts the incoming-webhook watcher.
 func (m *Model) Init() tea.Cmd {
 	if m.incoming == nil {
@@ -187,9 +198,10 @@ func (m *Model) Init() tea.Cmd {
 
 // --- update -----------------------------------------------------------------
 
-// keyBinding matches a key press, mutating cursor/help/status. It returns true
-// when the app should quit.
-func (m *Model) keyBinding(msg tea.KeyMsg) bool {
+// keyBinding matches a key press, mutating cursor/help/status. It returns a
+// quit flag and, for keys that kick off async work (replay), an optional tea.Cmd
+// (nil when no work is started).
+func (m *Model) keyBinding(msg tea.KeyMsg) (quit bool, cmd tea.Cmd) {
 	switch msg.String() {
 	case "j", "down", "ctrl+n":
 		if m.cursor < len(m.hooks)-1 {
@@ -207,32 +219,15 @@ func (m *Model) keyBinding(msg tea.KeyMsg) bool {
 		}
 	case "r", "enter":
 		if len(m.hooks) > 0 {
-			m.replaySelected()
+			cmd = m.replayCmd(m.hooks[m.cursor])
 		}
 	case "?":
 		m.help = !m.help
 	case "q", "ctrl+c":
 		m.quitting = true
-		return true
+		quit = true
 	}
-	return false
-}
-
-// replaySelected replays the request under the cursor, records the result for
-// inspection, and updates the status line.
-func (m *Model) replaySelected() {
-	if len(m.hooks) == 0 {
-		return
-	}
-	wh := m.hooks[m.cursor]
-	res := m.replayer.Replay(context.Background(), wh)
-	m.results[wh.ID] = res
-	if res.Err != nil {
-		m.status = fmt.Sprintf("replay #%d failed: %v", wh.ID, res.Err)
-		return
-	}
-	m.status = fmt.Sprintf("replayed #%d %s %s -> %d in %s",
-		wh.ID, wh.Method, wh.ShortPath(), res.Status, res.Duration)
+	return quit, cmd
 }
 
 // Update handles messages.
@@ -243,11 +238,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyMsg:
-		if m.keyBinding(msg) {
-			if m.quitting {
-				return m, tea.Quit
-			}
-			return m, nil
+		quit, cmd := m.keyBinding(msg)
+		if quit {
+			return m, tea.Quit
+		}
+		return m, cmd
+
+	case replayDoneMsg:
+		// Replay finished asynchronously: record the result and update the
+		// status line. Nothing here blocks the UI.
+		m.results[msg.webhookID] = msg.result
+		if msg.result.Err != nil {
+			m.status = fmt.Sprintf("replay #%d failed: %v", msg.webhookID, msg.result.Err)
+		} else {
+			m.status = fmt.Sprintf("replayed #%d %s -> %d in %s",
+				msg.webhookID, msg.result.Method, msg.result.Status, msg.result.Duration)
 		}
 		return m, nil
 

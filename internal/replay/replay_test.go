@@ -98,3 +98,48 @@ func TestReplayDefaultTarget(t *testing.T) {
 		t.Errorf("default target = %q, want %q", rp.target, DefaultTarget)
 	}
 }
+
+func TestReplayStripsHopByHopHeaders(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string]string{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		got["connection"] = r.Header.Get("Connection")
+		got["transfer-encoding"] = r.Header.Get("Transfer-Encoding")
+		got["keep-alive"] = r.Header.Get("Keep-Alive")
+		got["x-real"] = r.Header.Get("X-Real")
+		w.WriteHeader(200)
+	}))
+	defer ts.Close()
+
+	wh := model.Webhook{
+		ID:     7,
+		Method: "POST",
+		Path:   "/",
+		Body:   "x",
+		Headers: map[string][]string{
+			"Connection":        {"close"},
+			"Keep-Alive":        {"timeout=5"},
+			"Transfer-Encoding": {"chunked"},
+			"X-Real":            {"yes"},
+		},
+	}
+	rp := New(Options{Target: ts.URL, Timeout: 5 * time.Second})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if res := rp.Replay(ctx, wh); res.Err != nil {
+		t.Fatalf("replay: %v", res.Err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if got["x-real"] != "yes" {
+		t.Errorf("X-Real not forwarded: %q", got["x-real"])
+	}
+	for _, h := range []string{"connection", "transfer-encoding", "keep-alive"} {
+		if got[h] != "" {
+			t.Errorf("hop-by-hop header %q was forwarded (got %q), want stripped", h, got[h])
+		}
+	}
+}

@@ -110,8 +110,13 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 // given port and returns it plus the actual bound port. Call Serve afterwards
 // to start accepting requests. The tunnel is started against the returned
 // port, which is why the listener is returned rather than serving immediately.
+//
+// The listener is bound to 127.0.0.1 (loopback) only. The tunnel relays
+// public traffic into the local server over the loopback interface, so binding
+// to all interfaces would expose the raw catch endpoint directly to the LAN
+// for no benefit.
 func (s *Server) ListenPort(port int) (net.Listener, int, error) {
-	addr := ":" + strconv.Itoa(port)
+	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, 0, fmt.Errorf("listen on %s: %w", addr, err)

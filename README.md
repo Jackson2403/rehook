@@ -22,9 +22,9 @@ all from a beautiful terminal UI.
 
 - **Temporary public URL** generated via **Cloudflare Quick Tunnels** (`cloudflared`) or **localtunnel**.
 - **Local HTTP server** catches payloads on that URL.
-- **SQLite persistence** at `~/.rehook/data.db` — every request (headers, body, timestamp) saved locally.
+- **SQLite persistence** at `~/.rehook/data.db` — captured requests (headers, body, timestamp) are stored locally; bodies are truncated above 5 MiB.
 - **Two-pane TUI**: scrollable list of webhooks (status, time, source) + JSON/highlighted payload.
-- **Replay engine**: press `r` to forward the exact request to `localhost:8080`.
+- **Replay engine**: press `r` to forward the captured request to `localhost:8080` and inspect the response.
 
 ## Install
 
@@ -75,8 +75,8 @@ rehook --db ~/custom/rehook.db
    port in a temporary public URL.
 3. Incoming requests are captured, persisted to SQLite (`~/.rehook/data.db`), and pushed live
    into the TUI.
-4. Press `r` on any captured webhook to replay the exact request to `--replay-target`
-   (default `http://localhost:8080`).
+4. Press `r` on any captured webhook to replay it (method, path, body, and non-hop-by-hop headers)
+   to `--replay-target` (default `http://localhost:8080`) and view the response.
 
 ## Keyboard Controls
 
@@ -86,6 +86,21 @@ rehook --db ~/custom/rehook.db
 | `r` | Replay selected request to your local server |
 | `?` | Toggle help |
 | `q` / `Ctrl+C` | Quit |
+
+## Security
+
+- **Captured payloads may contain secrets.** Webhooks often carry authorization
+  headers, cookies, signatures, or PII. ReHook stores them locally in plaintext SQLite
+  (`~/.rehook/data.db`) with no encryption. Use it on machines you trust, and treat the
+  database file as sensitive.
+- **The public URL is unauthenticated.** Anyone who discovers the temporary URL can send
+  requests to your local server. That is the point of the tool, but the printed URL should
+  be treated as public while a session is running.
+- **The catch server binds to loopback.** Incoming traffic is only relayed to your local
+  server over `127.0.0.1`; the raw catch endpoint is not exposed to your LAN.
+- **Replay makes outbound requests.** Pressing `r` sends an HTTP request to
+  `--replay-target` (default `http://localhost:8080`). Only point this at a development
+  server you control.
 
 ## Roadmap
 

@@ -320,3 +320,90 @@ func truncate(s string, n int) string {
 	}
 	return s[:n] + "...(truncated)"
 }
+
+// TestLocalTunnelMeEndToEnd is the real-world interop test for the
+// LocalTunnel backend that the unit tests deliberately cannot cover: it
+// starts a local catch server, opens a tunnel to the live localtunnel.me
+// service, and drives a request through the public URL to prove the local
+// server receives it. It is skipped unless LOCALTUNNEL_E2E=1 is set,
+// because it creates a real public URL (exposing the test machine briefly)
+// and depends on the external service being reachable.
+//
+// Run with:
+//   - set LOCALTUNNEL_E2E=1
+//   - `go test -tags integration -count=1 -run TestLocalTunnelMeEndToEnd ./internal/tunnel/`
+func TestLocalTunnelMeEndToEnd(t *testing.T) {
+	if os.Getenv("LOCALTUNNEL_E2E") != "1" {
+		t.Skip("LOCALTUNNEL_E2E=1 not set; skipping live localtunnel.me test")
+	}
+
+	// Local catch server (the "dev target" that must receive the request).
+	got := make(chan struct{}, 1)
+	catch := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case got <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen catch: %v", err)
+	}
+	srv := &http.Server{Handler: catch}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	localPort := ln.Addr().(*net.TCPAddr).Port
+
+	lt := NewLocaltunnel("https://localtunnel.me", localPort)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	publicURL, err := lt.Start(ctx)
+	if err != nil {
+		t.Fatalf("localtunnel.me start: %v", err)
+	}
+	t.Logf("localtunnel public URL: %s -> 127.0.0.1:%d", publicURL, localPort)
+	if !strings.HasPrefix(publicURL, "http") {
+		t.Fatalf("unexpected public URL: %q", publicURL)
+	}
+	t.Cleanup(func() { _ = lt.Close() })
+
+	// Drive a request through the public URL. Resolve the host the same way
+	// as the cloudflared test uses curl --resolve, so the test works even
+	// when the router has not cached the fresh record, and keep it minimal.
+	parsed, err := url.Parse(publicURL)
+	if err != nil {
+		t.Fatalf("parse url: %v", err)
+	}
+	host := parsed.Hostname()
+	ip, err := waitForTunnelDNS(t, host, 30*time.Second)
+	if err != nil {
+		t.Skipf("localtunnel host %s did not resolve in time: %v", host, err)
+	}
+	port := parsed.Port()
+	if port == "" {
+		port = "443"
+	}
+	out, err := exec.Command("curl.exe",
+		"-sS",
+		"-w", "\n%{http_code}",
+		"--resolve", net.JoinHostPort(host, port)+":"+ip,
+		"-X", "POST",
+		"-H", "Content-Type: application/json",
+		"--data-binary", `{"from":"localtunnellive"}`,
+		"-m", "30",
+		publicURL,
+	).CombinedOutput()
+	if err != nil {
+		t.Fatalf("curl through localtunnel: %v: %s", err, string(out))
+	}
+	if !strings.Contains(string(out), "200") {
+		t.Fatalf("expected 200 through localtunnel, got:\n%s", string(out))
+	}
+	select {
+	case <-got:
+	case <-time.After(3 * time.Second):
+		t.Fatal("local catch server did not receive the tunneled request")
+	}
+	t.Log("localtunnel.me end-to-end request received by local server ✓")
+}

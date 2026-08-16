@@ -73,7 +73,28 @@ type Result struct {
 	Err      error
 }
 
-// Replay reconstructs the exact request for w and forwards it to the target.
+// hopByHopHeaders are per-hop HTTP headers that must not be forwarded when
+// replaying a captured request to a local target. They describe the original
+// client<->ReHook exchange, not the replay request, and some (like Connection)
+// can corrupt the replay request if forwarded. RFC 7230 §6.1.
+var hopByHopHeaders = map[string]bool{
+	"connection":          true,
+	"proxy-connection":    true,
+	"keep-alive":          true,
+	"proxy-authenticate":  true,
+	"proxy-authorization": true,
+	"te":                  true,
+	"trailer":             true,
+	"transfer-encoding":   true,
+	"upgrade":             true,
+}
+
+// Replay reconstructs the captured request (method, path, body, and
+// non-hop-by-hop headers) and forwards it to the target. It is a faithful
+// reconstruction for replay purposes, but not a byte-for-byte copy of the
+// original TCP exchange: connection/TLS/HTTP2 properties and hop-by-hop
+// headers are not preserved, and request bodies above the capture limit are
+// truncated.
 func (r *Replayer) Replay(ctx context.Context, w model.Webhook) Result {
 	res := Result{WebhookID: w.ID, Method: w.Method, Path: w.Path}
 
@@ -84,8 +105,12 @@ func (r *Replayer) Replay(ctx context.Context, w model.Webhook) Result {
 		return res
 	}
 
-	// Reconstruct headers, collapsing multi-valued headers.
+	// Reconstruct headers, collapsing multi-valued headers. Hop-by-hop
+	// headers are skipped (see hopByHopHeaders).
 	for key, vals := range w.Headers {
+		if hopByHopHeaders[strings.ToLower(key)] {
+			continue
+		}
 		for _, v := range vals {
 			req.Header.Add(key, v)
 		}

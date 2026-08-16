@@ -57,13 +57,26 @@ func sample() model.Webhook {
 	return w
 }
 
-func TestNewLoadsExistingHooks(t *testing.T) {
-	m, _, _ := testModel(t, sample())
-	if len(m.hooks) != 1 {
-		t.Fatalf("hooks = %d, want 1", len(m.hooks))
+func TestNewLoadsExistingHooksNewestFirst(t *testing.T) {
+	// Insert three webhooks oldest..newest; after reload the TUI must show
+	// them newest-first (matching live behavior where arrivals prepend).
+	// This guards the reversed-history regression where List's
+	// newest-first order was incorrectly reversed.
+	var w1, w2, w3 model.Webhook = sample(), sample(), sample()
+	w1.Path = "/oldest"
+	w2.Path = "/middle"
+	w3.Path = "/newest"
+
+	m, _, _ := testModel(t, w1, w2, w3)
+	if len(m.hooks) != 3 {
+		t.Fatalf("hooks = %d, want 3", len(m.hooks))
 	}
-	if m.hooks[0].Path != "/stripe/webhook" {
-		t.Errorf("loaded hook path = %q", m.hooks[0].Path)
+	got := []string{m.hooks[0].Path, m.hooks[1].Path, m.hooks[2].Path}
+	want := []string{"/newest", "/middle", "/oldest"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("reload order = %v, want %v (newest first)", got, want)
+		}
 	}
 }
 
@@ -163,9 +176,22 @@ func TestReplaySelectedSetsStatus(t *testing.T) {
 	m.hooks = []model.Webhook{sample()}
 	m.cursor = 0
 
-	m.replaySelected()
+	// Pressing "r" returns an (async) replay command rather than blocking.
+	m2, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m = m2.(*Model)
+	if cmd == nil {
+		t.Fatal("expected a replay command from pressing 'r'")
+	}
+	// Run the command to get the replayDoneMsg, then feed it back in.
+	done, ok := cmd().(replayDoneMsg)
+	if !ok {
+		t.Fatalf("expected replayDoneMsg from replay command, got %T", done)
+	}
+	m2, _ = m.Update(done)
+	m = m2.(*Model)
+
 	if m.status == "" {
-		t.Fatal("expected status message after replay")
+		t.Fatal("expected status message after replay completes")
 	}
 	if !strings.Contains(m.status, "202") {
 		t.Errorf("status = %q, want success mention of 202", m.status)
